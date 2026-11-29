@@ -1,0 +1,46 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Data, outputs & temporary experiments
+raw_data/
+output/
+vc_test/
+runs/
+out_se_*/
+
+# Audio & video files (never commit media)
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+*.wav
+*.mp3
+*.flac
+*.aac
+*.m4a
+*.ogg
+*.opus
+*.wma
+
+# Model weights & caches (auto-downloaded at runtime)
+checkpoints/
+*.ckpt
+*.pth
+*.pt
+*.onnx
+*.bin
+*.safetensors
+*.npz
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
