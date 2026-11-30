@@ -2,7 +2,7 @@
 
 **中文说明** | **[English Documentation](#english-documentation)**
 
-一套面向剧场/现场评书、相声、播客与讲座录音的本地化 48kHz 音视频降噪、去混响、零错字高频带宽扩展与录音棚音色对齐工具。默认全流程 **100% 保留原始人声吐字（零错字、零幻听）**，同时将老旧剧场远场录音提升至清亮、干爽、贴耳的播客/录音棚听感。
+一套面向剧场/现场评书、相声、播客与讲座录音的本地化 48kHz 音视频降噪、去混响、自适应高频带宽扩展与录音棚音色对齐工具。默认全流程采用**非生成式低中频保真路径（避免生成式模型的改字与幻听风险）**，将老旧剧场远场录音提升至清亮、干爽、贴耳的播客/录音棚听感。
 
 ---
 
@@ -22,8 +22,10 @@
 ## 核心特性
 
 - **多级神经网络净化（Stage 2~4）**：串联 `Mel-Band RoFormer Crowd`（剥离观众笑声/掌声）、`Mel-Band RoFormer De-Reverb (Mono)`（消除剧场大厅混响与早期反射）和 `MossFormer2_SE_48K`（48kHz 神经降噪），兼顾极低底噪与人声自然度。
-- **零错字高频重建（AP-BWE, Stage 6a）**：采用相位感知带宽扩展模型 `AP-BWE (8k->48k / 12k->48k)`，**100% 原样保留 `0~4kHz`（或 `0~6kHz`）核心中文咬字波形与真实相位**，仅用双流 GAN 重建老旧剧场话筒物理缺失的高频幅度与相位，补回录音棚空气感与唇齿清晰度。
-- **零错字录音棚频谱对齐（Studio Match-EQ, Stage 6b）**：自动统计参考录音棚音视频（如 `raw_data/ground_truth.mp4`）的 1/3 倍频程长期平均频谱（LTAS）并缓存，平滑对齐目标频响曲线并叠加 `5.5~9.5kHz` 动态去齿音。**换主讲人零训练成本**，只需 `--match-eq-ref` 换一份参考素材，2 秒自动重算。
+- **台下近场漏网笑声抑制（Stage 4.5）**：专治“台下观众席录音”中贴着录音设备的单个近场大笑漏过 Stage 2 的难题——仅在 120ms 瞬时观众/人声比（`y_crowd / y_clean`）骤升窗口触发，结合同场自动聚类注册的中文 `CAM++` 声纹保护主讲人叠声，平滑压低贴麦非主讲笑声（默认 `-42 dB`，支持 `--nearfield-att-db` 调节或 `--no-suppress-nearfield` 关闭）；纯独白段与棚录音频自动 100% 跳过。
+- **自适应高频带宽扩展（AP-BWE, Stage 6a）**：前置自动检测有效人声频谱滚降（`--bwe-mode auto`，默认）：对老旧剧场窄带录音（`4~6kHz < -24 dB`）自动启用 `8k->48k`，对中宽带录音（`6~9kHz < -28 dB`）启用 `12k->48k`，**对高频原本完整的录音自动跳过 BWE 避免无谓合成**。扩展时低中频核心吐字原样保留，仅用双流 GAN 重建缺失的高频幅度与相位。
+- **宽缓录音棚频谱对齐（Studio Match-EQ, Stage 6b）**：自动统计参考录音棚音视频（如 `raw_data/ground_truth.mp4`）的 1/3 倍频程长期平均频谱（LTAS）并缓存，经 5 点宽缓平滑与安全限幅（`-5.5 ~ +6.5 dB`）平滑对齐频响并叠加 `5.5~9.5kHz` 动态去齿音。**换主讲人零训练成本**，只需 `--match-eq-ref` 换一份参考素材，2 秒自动重算。
+- **结构化 JSON 处理报告**：每次运行自动生成 `output/<原文件名><后缀>.report.json`（可用 `--no-report` 关闭），记录有效带宽检测、BWE 决策、Match-EQ 频段增益、静音裁切与留白保护数、输入/输出响度与耗时，方便不同参数横向复盘。
 - **艺术留白保护智能静音裁切（Stage 8）**：检测前按全片有效人声 RMS 归一化至 `-20 dB` 免疫单点爆音；结合 `De-Crowd` 分离出的观众轨能量侧链，**仅裁切片头/片尾空白以及观众大笑/掌声被消掉后的死寂空档**，主讲人故意停顿、卖关子和短促轻声包袱（`min_speech_sec = 0.05s`）100% 完整保留。
 - **两遍线性响度标准化（Stage 9）**：播客级温和动态压缩 + `ffmpeg loudnorm (linear=true)`，精确校准至 `-16 LUFS`，全程增益平稳，绝不把安静底噪或停顿自动拉响。
 - **按需可选模块（默认关闭）**：内置 `Seed-VC 44.1kHz F0` 局部/全片生成式音色重建（支持 `--vc-ranges` 精准修补个别受损小段，配合观众轨感知 `CAM++` 滞回二值路由与局部短时 RMS 对齐）以及 `CAM++` 持续笑声自动剪除（`--cut-laughter`）。
@@ -42,17 +44,19 @@ flowchart TD
     M -->|"默认完整 10 步流程"| S2["2. Mel-Band RoFormer Crowd\n剥离现场观众笑声/掌声"]
 
     S2 -->|"人声主轨 y_cur"| S3["3. Mel-Band RoFormer De-Reverb (Mono)\n消除大厅混响与早期反射"]
+    S2 -.->|"观众侧链 y_crowd"| S45
     S2 -.->|"观众侧链 y_crowd"| S5
     S2 -.->|"观众侧链 y_crowd"| S7
     S2 -.->|"观众侧链 y_crowd"| S8
 
     S3 --> S4["4. MossFormer2_SE_48K\n48kHz 神经网络降噪"]
-    S4 --> S5{"5. 是否开启 --cut-laughter?\n(默认关闭)"}
+    S4 --> S45["4.5 近场漏网笑声抑制\n观众比 + 同场 CAM++ 声纹保护 (-42 dB)"]
+    S45 --> S5{"5. 是否开启 --cut-laughter?\n(默认关闭)"}
     S5 -->|"是"| S5A["CAM++ 声纹识别\n平滑剪除持续非主讲人笑声段"]
     S5 -->|"否 (默认)"| S6A
     S5A --> S6A
 
-    S6A["6a. AP-BWE (8k->48k / 12k->48k)\n保留 0~4kHz 原声相位, 重建高频空气感"] --> S6B["6b. Studio Match-EQ + 动态去齿音\n对齐参考录音棚 LTAS 频响曲线"]
+    S6A["6a. 有效带宽检测 + 条件化 AP-BWE\n(--bwe-mode auto: 8k / 12k / 高清原声跳过)"] --> S6B["6b. Studio Match-EQ + 动态去齿音\n宽缓对齐参考录音棚 LTAS (-5.5~+6.5 dB)"]
     REF["录音棚参考素材\n(默认 raw_data/ground_truth.mp4)\n2s 自动提取并缓存 LTAS"] -.-> S6B
 
     S6B --> S7{"7. 是否开启 --enable-vc\n或 --vc-ranges?\n(默认关闭, 100% 零错字)"}
@@ -130,7 +134,7 @@ denoise/
 | Stage 4 | MossFormer2_SE_48K | ClearVoice (`MossFormer2_SE_48K`) | `checkpoints/MossFormer2_SE_48K/` | 开启 |
 | Stage 6a | AP-BWE ONNX (`8k/12k->48k`) | `mhavo/ap-bwe-onnx` | `checkpoints/ap_bwe/` | 开启 (`8k`) |
 | Stage 6b | Studio Match-EQ LTAS | 自动提取自参考音频 (`ground_truth.mp4`) | `checkpoints/match_eq/` | 开启 |
-| Stage 5/7 | 中文 CAM++ 声纹模型 | `welcomyou/campplus-3dspeaker-200k-onnx` | `checkpoints/campplus/` | 按需启用 |
+| Stage 4.5 / 5 / 7 | 中文 CAM++ 声纹模型 | `welcomyou/campplus-3dspeaker-200k-onnx` | `checkpoints/campplus/` | 开启 (Stage 4.5) |
 | Stage 7 | Seed-VC 44.1kHz F0 + BigVGAN v2 | `Plachta/Seed-VC` + `nvidia/bigvgan_v2_44khz_128band_512x` | `checkpoints/seed_vc/` | 默认关闭 |
 
 ---
@@ -189,15 +193,18 @@ denoise/
 | :--- | :--- | :--- | :--- |
 | **输出设置** | `-o, --output-dir` | `output/` | 输出成品 MP4 目录（不存在时自动创建） |
 | | `-s, --output-suffix` | `_clean_bright` | 输出文件名后缀 |
+| | `--no-report` | `False` | 关闭输出结构化处理摘要 JSON 报告 |
 | **分离与去混响** | `--no-decrowd` | `False` | 关闭 Mel-Band RoFormer Crowd 观众笑声/掌声剥离 |
 | | `--no-dereverb` | `False` | 关闭 Mel-Band RoFormer De-Reverb (Mono) 去混响 |
+| | `--no-suppress-nearfield` | `False` | 关闭 Stage 4.5 台下近场漏网笑声抑制（默认开启） |
+| | `--nearfield-att-db` | `-42.0` | 近场漏网观众笑声最大压制衰减 dB（如设 `-20.0` 保留轻微氛围） |
 | | `--roformer-overlap` | `4` | RoFormer 滑窗重叠倍数（设 `2` 可提速一倍） |
 | | `--roformer-batch-size` | `2` | RoFormer GPU 批大小 |
 | **高频与音色** | `--no-bwe` | `False` | 关闭 AP-BWE 高频带宽扩展 |
-| | `--bwe-mode` | `8k` | AP-BWE 模式：`8k`（重建 `>4kHz`）或 `12k`（重建 `>6kHz`） |
+| | `--bwe-mode` | `auto` | AP-BWE 模式：`auto`（自动检测滚降选 `8k`/`12k`/跳过）、`8k` 或 `12k` |
 | | `--no-match-eq` | `False` | 关闭 Studio Match-EQ，回退为固定 6 段近讲 EQ |
 | | `--match-eq-ref` | `ground_truth.mp4` | Studio Match-EQ 录音棚参考音视频路径 |
-| | `--match-eq-strength` | `0.80` | Studio Match-EQ 对齐强度（`0.0~1.0`） |
+| | `--match-eq-strength` | `0.75` | Studio Match-EQ 宽缓对齐强度（`0.0~1.0`，限幅 `-5.5~+6.5 dB`） |
 | | `--no-de-ess` | `False` | 关闭 `5.5~9.5kHz` 动态齿音控制 |
 | | `--de-ess-percentile` / `--de-ess-ratio` | `75` / `0.6` | 动态齿音触发分位数与压缩强度 |
 | **可选 Seed-VC** | `--enable-vc` | `False` | 手动开启全片 Seed-VC 44.1kHz + CAM++ 重建 |
@@ -242,15 +249,17 @@ denoise/
 
 **[返回中文说明](#live-speech--storytelling-audio-denoise--studio-enhancement-pipeline)**
 
-A local, GPU-accelerated 48 kHz audio/video denoising, de-reverberation, zero-hallucination bandwidth extension, and studio timbre matching pipeline built for live theater storytelling, crosstalk, podcasts, and lectures. The default pipeline guarantees **100% original speech intelligibility (zero word distortion or hallucination)** while transforming distant, reverberant hall recordings into crisp, intimate, broadcast-ready audio.
+A local, GPU-accelerated 48 kHz audio/video denoising, de-reverberation, adaptive bandwidth extension, and studio timbre matching pipeline built for live theater storytelling, crosstalk, podcasts, and lectures. The default pipeline uses a **non-generative low/mid-band preservation path** to avoid generative word hallucinations while transforming distant, reverberant hall recordings into crisp, intimate, broadcast-ready audio.
 
 ---
 
 ## Key Features
 
 - **Multi-Stage Neural Cleanup (Stages 2–4)**: Cascades `Mel-Band RoFormer Crowd` (separates audience applause/laughter), `Mel-Band RoFormer De-Reverb (Mono)` (removes theater hall reverb & early reflections), and `MossFormer2_SE_48K` (48 kHz neural speech enhancement).
-- **Zero-Hallucination Bandwidth Extension (`AP-BWE`, Stage 6a)**: Uses dual-stream amplitude-phase GAN extension (`ap_bwe_8k_48k.onnx` / `ap_bwe_12k_48k.onnx`) with strict low-band merging—preserving **`0–4 kHz` (or `0–6 kHz`) of the real human waveform and phase 100% untouched** while synthesizing missing high-frequency air and crisp sibilants up to 24 kHz.
-- **Studio Spectral Envelope Alignment (`Studio Match-EQ`, Stage 6b)**: Computes and caches the 1/3-octave active-speech Long-Term Average Spectrum (LTAS) of a clean studio reference (e.g., `raw_data/ground_truth.mp4`), smoothly aligning the denoised speech to studio mic balance plus `5.5–9.5 kHz` dynamic de-essing. **Switching speakers takes ~2 seconds with zero model training** via `--match-eq-ref`.
+- **Near-Field Audience Laughter Suppression (Stage 4.5)**: Solves audience-recorded bootlegs where close-mic laughter next to the recorder leaks past Stage 2—triggers strictly on sharp 120 ms `y_crowd / y_clean` spikes and uses same-recording auto-enrolled Chinese `CAM++` voiceprint verification to protect overlapping speaker lines while suppressing leaked near-field laughter (default `-42 dB`; configurable via `--nearfield-att-db` / `--no-suppress-nearfield`). Automatically skips solo monologues and studio recordings.
+- **Adaptive Bandwidth Extension (`AP-BWE`, Stage 6a)**: Automatically analyzes active-speech high-frequency roll-off (`--bwe-mode auto`, default)—selecting `8k->48k` for narrowband hall recordings (`4–6 kHz < -24 dB`), `12k->48k` for mid-bandwidth sources (`6–9 kHz < -28 dB`), and **skipping synthesis completely when high frequencies are already intact**.
+- **Broad Studio Spectral Alignment (`Studio Match-EQ`, Stage 6b)**: Computes and caches the 1/3-octave active-speech LTAS of a clean studio reference (`raw_data/ground_truth.mp4`), applies broad 5-point smoothing with conservative bounds (`-5.5 to +6.5 dB`, default strength `0.75`), and adds `5.5–9.5 kHz` dynamic de-essing. **Switching speakers takes ~2 seconds with zero training** via `--match-eq-ref`.
+- **Structured JSON Processing Reports**: Writes `output/<stem><suffix>.report.json` on every run (disable via `--no-report`) capturing bandwidth measurements, BWE decision, Match-EQ gains, silence trims, preserved artistic pauses, input/target loudness, and runtime.
 - **Artistic-Pause-Preserving Silence Trimming (Stage 8)**: Normalizes detection gain to `-20 dB` active-speech RMS (immune to single loud spikes) and uses the separated `y_crowd` stem as a sidechain so **only leading/trailing dead air and long gaps left by removed applause/laughter are trimmed**, preserving deliberate dramatic pauses and short quiet punchlines (`min_speech_sec = 0.05s`).
 - **Two-Pass Linear Loudness Normalization (Stage 9)**: Gentle podcast compression paired with two-pass `ffmpeg loudnorm (linear=true)` targeting `-16 LUFS` without pumping background noise during quiet pauses.
 - **Optional Modules (Off by Default)**: Selective or full-track `Seed-VC 44.1 kHz F0` voice conversion (`--enable-vc` / `--vc-ranges`) with crowd-aware `CAM++` binary hysteresis routing and local RMS envelope matching, plus optional `CAM++` sustained-laughter cutting (`--cut-laughter`).
@@ -269,17 +278,19 @@ flowchart TD
     M -->|"Default 10-Stage Pipeline"| S2["2. Mel-Band RoFormer Crowd\nSeparate Audience Laughter & Applause"]
 
     S2 -->|"Speech Stem y_cur"| S3["3. Mel-Band RoFormer De-Reverb (Mono)\nRemove Theater Hall Reverb"]
+    S2 -.->|"Crowd Sidechain y_crowd"| S45
     S2 -.->|"Crowd Sidechain y_crowd"| S5
     S2 -.->|"Crowd Sidechain y_crowd"| S7
     S2 -.->|"Crowd Sidechain y_crowd"| S8
 
     S3 --> S4["4. MossFormer2_SE_48K\n48kHz Neural Speech Enhancement"]
-    S4 --> S5{"5. --cut-laughter enabled?\n(Default: Off)"}
+    S4 --> S45["4.5 Near-Field Audience Suppressor\nCrowd/Clean Ratio + CAM++ Protection (-42 dB)"]
+    S45 --> S5{"5. --cut-laughter enabled?\n(Default: Off)"}
     S5 -->|"Yes"| S5A["CAM++ Speaker Verification\nSmoothly Cut Sustained Non-Speaker Laughter"]
     S5 -->|"No (Default)"| S6A
     S5A --> S6A
 
-    S6A["6a. AP-BWE (8k->48k / 12k->48k)\nPreserve 0-4kHz Original Phase, Extend Highs"] --> S6B["6b. Studio Match-EQ + Dynamic De-essing\nAlign Spectrum to Studio Reference LTAS"]
+    S6A["6a. Bandwidth Analysis + Conditional AP-BWE\n(--bwe-mode auto: 8k / 12k / Skip Fullband)"] --> S6B["6b. Studio Match-EQ + Dynamic De-essing\nBroad 5-Point Alignment (-5.5 to +6.5 dB)"]
     REF["Studio Reference Media\n(Default: raw_data/ground_truth.mp4)\nAuto-Cached LTAS in ~2s"] -.-> S6B
 
     S6B --> S7{"7. --enable-vc or --vc-ranges?\n(Default: Off, 100% Zero-Hallucination)"}

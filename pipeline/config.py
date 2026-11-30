@@ -14,10 +14,13 @@ class PipelineConfig:
     # 输出配置
     output_dir: str | Path | None = None
     output_suffix: str = "_clean_bright"
+    enable_report: bool = True
 
     # 前级分离与去混响 (Stage 2~4)
     enable_decrowd: bool = True
     enable_dereverb: bool = True
+    enable_suppress_nearfield: bool = True
+    nearfield_att_db: float = -42.0
     roformer_overlap: int = 4
     roformer_batch_size: int = 2
 
@@ -33,10 +36,10 @@ class PipelineConfig:
 
     # 高频扩展、音色对齐与齿音控制 (Stage 6)
     enable_bwe: bool = True
-    bwe_mode: str = "8k"
+    bwe_mode: str = "auto"
     enable_match_eq: bool = True
     match_eq_ref: str | None = None
-    match_eq_strength: float = 0.80
+    match_eq_strength: float = 0.75
     eq_gains: dict | None = None
     enable_de_ess: bool = True
     de_ess_threshold_percentile: float = 75.0
@@ -76,8 +79,11 @@ class PipelineConfig:
         return cls(
             output_dir=args.output_dir,
             output_suffix=args.output_suffix,
+            enable_report=not args.no_report,
             enable_decrowd=not args.no_decrowd,
             enable_dereverb=not args.no_dereverb,
+            enable_suppress_nearfield=not args.no_suppress_nearfield,
+            nearfield_att_db=args.nearfield_att_db,
             roformer_overlap=args.roformer_overlap,
             roformer_batch_size=args.roformer_batch_size,
             enable_cut_laughter=args.cut_laughter,

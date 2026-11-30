@@ -1,6 +1,7 @@
 """音视频降噪、高频扩展与音色对齐模块化处理管线。"""
 from .config import CHECKPOINTS_DIR, DEFAULT_OUTPUT_DIR, PROJECT_DIR, PipelineConfig
 from .enhancement import (
+    analyze_bandwidth_48k,
     apply_eq_and_deess_chunked,
     apply_studio_match_eq_chunked,
     run_ap_bwe_48k,
@@ -24,6 +25,7 @@ from .speaker import (
     compute_campp_routing_weights,
     compute_fbank_16k,
     detect_and_cut_laughter,
+    suppress_nearfield_audience,
 )
 from .voice_conversion import resolve_vc_dit_checkpoint, run_seedvc_campp_reconstruct
 
@@ -47,6 +49,7 @@ __all__ = [
     "auto_enroll_campp_embedding",
     "compute_campp_routing_weights",
     "detect_and_cut_laughter",
+    "suppress_nearfield_audience",
     "resolve_vc_dit_checkpoint",
     "run_seedvc_campp_reconstruct",
     "trim_long_silence",

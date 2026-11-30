@@ -1,0 +1,20 @@
+# Core audio denoising, separation, bandwidth extension & studio Match-EQ dependencies
+# Tested on Linux with Python 3.14 + NVIDIA RTX 4090 (CUDA 13)
+torch>=2.5.0
+torchaudio>=2.5.0
+numpy==2.5.5
+scipy==1.17.1
+librosa==0.10.2.post1
+soundfile==0.12.1
+onnxruntime-gpu==1.32.0
+clearvoice==0.1.2
+huggingface-hub==2.4.0
+PyYAML==6.0.4
+tqdm==4.70.1
+einops==0.8.2
+rotary-embedding-torch==0.8.3
+protobuf>=4.25.8
+
+# Optional: Seed-VC 44.1kHz F0 reconstruction (--enable-vc / --vc-ranges / finetune_vc.py)
+transformers==5.24.1
+munch==4.0.0

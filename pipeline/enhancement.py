@@ -300,23 +300,53 @@ def _load_or_cache_studio_ltas(ref_path: Path, sr: int = 48000, n_fft: int = 409
     return freqs, ltas_db
 
 
+def analyze_bandwidth_48k(y, sr: int = 48000) -> dict:
+    """
+    分析 48kHz 有效人声高频滚降，自动判断是否需要 AP-BWE 带宽扩展：
+    - 4~6kHz 相对核心语带(0.3~3kHz)低于 -24 dB -> 典型老旧剧场窄带录音，推荐 '8k' (重建 >4kHz)
+    - 4~6kHz 尚可但 6~9kHz 低于 -28 dB -> 中宽带录音，推荐 '12k' (重建 >6kHz)
+    - 6~9kHz 能量充足 (>= -28 dB) -> 高频本身完整（如高清棚录），推荐 'none' 跳过合成重建
+    """
+    import numpy as np
+
+    freqs, rel = _compute_speech_ltas_48k(y, sr=sr, n_fft=4096, hop_length=1024)
+    b4_6 = float(np.mean(rel[(freqs >= 4000.0) & (freqs <= 6000.0)]))
+    b6_9 = float(np.mean(rel[(freqs >= 6000.0) & (freqs <= 9000.0)]))
+    b9_13 = float(np.mean(rel[(freqs >= 9000.0) & (freqs <= 13000.0)]))
+
+    if b4_6 < -24.0:
+        rec = "8k"
+    elif b6_9 < -28.0:
+        rec = "12k"
+    else:
+        rec = "none"
+
+    return {
+        "band_4_6k_db": round(b4_6, 2),
+        "band_6_9k_db": round(b6_9, 2),
+        "band_9_13k_db": round(b9_13, 2),
+        "recommended_bwe": rec,
+    }
+
+
 def apply_studio_match_eq_chunked(
     y,
     sr: int,
     ref_path: Path,
-    strength: float = 0.80,
-    max_boost_db: float = 8.5,
-    max_cut_db: float = -6.5,
+    strength: float = 0.75,
+    max_boost_db: float = 6.5,
+    max_cut_db: float = -5.5,
     enable_de_ess: bool = True,
     de_ess_threshold_percentile: float = 75.0,
     de_ess_compress_ratio: float = 0.6,
     chunk_sec: float = 120.0,
     overlap_sec: float = 1.0,
+    return_info: bool = False,
 ):
     """
-    零错字录音棚频谱包络对齐 (Studio Match-EQ) + 动态齿音控制：
-    - 100% 保留原始人声波形与相位（绝对零错字、零幻听、零笑声翻车）；
-    - 按 1/3 倍频程对数频带平滑对齐参考录音棚频谱，消除老旧剧场话筒闷感与频响失衡。
+    录音棚宽缓频谱包络对齐 (Studio Match-EQ) + 动态齿音控制：
+    - 保留原始人声相位与时序，不改字、不生成伪词；
+    - 按 1/3 倍频程对数频带做 5 点宽缓平滑并限制最大增益/衰减 (-5.5 ~ +6.5 dB)，避免把房间共振或嘶声拉过头。
     """
     import numpy as np
 
@@ -333,7 +363,12 @@ def apply_studio_match_eq_chunked(
         if np.any(m):
             anchor_diff[i] = float(np.median(diff_raw[m]))
 
-    anchor_smooth = np.convolve(np.pad(anchor_diff, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")
+    # 5 点宽缓平滑，避免窄带峰谷与过度拟合单个参考片段的房间共振
+    anchor_smooth = np.convolve(
+        np.pad(anchor_diff, 2, mode="edge"),
+        [0.10, 0.20, 0.40, 0.20, 0.10],
+        mode="valid",
+    )
     hf_taper = np.clip(1.0 - (anchors - 9000.0) / 4500.0, 0.15, 1.0)
     anchor_smooth = np.where(anchor_smooth > 0, anchor_smooth * hf_taper, anchor_smooth)
     anchor_smooth = np.clip(anchor_smooth * strength, max_cut_db, max_boost_db)
@@ -344,16 +379,28 @@ def apply_studio_match_eq_chunked(
     gain_lin = (10.0 ** (gain_db / 20.0))[:, None].astype(np.float32)
 
     def _g_at(hz: float) -> float:
-        return float(gain_db[int(np.argmin(np.abs(freqs - hz)))])
+        return round(float(gain_db[int(np.argmin(np.abs(freqs - hz)))]), 2)
 
+    eq_summary = {
+        "ref_name": ref_path.name,
+        "strength": strength,
+        "gains_db": {
+            "120Hz": _g_at(120),
+            "300Hz": _g_at(300),
+            "1kHz": _g_at(1000),
+            "3.5kHz": _g_at(3500),
+            "7kHz": _g_at(7000),
+        },
+    }
+    g = eq_summary["gains_db"]
     print(
         f"    Studio Match-EQ 已对齐 ({ref_path.name}, 强度 {strength:.2f}): "
-        f"120Hz={_g_at(120):+.1f}dB, 300Hz={_g_at(300):+.1f}dB, "
-        f"1kHz={_g_at(1000):+.1f}dB, 3.5kHz={_g_at(3500):+.1f}dB, 7kHz={_g_at(7000):+.1f}dB",
+        f"120Hz={g['120Hz']:+.1f}dB, 300Hz={g['300Hz']:+.1f}dB, "
+        f"1kHz={g['1kHz']:+.1f}dB, 3.5kHz={g['3.5kHz']:+.1f}dB, 7kHz={g['7kHz']:+.1f}dB",
         flush=True,
     )
 
-    return _apply_stft_eq_deess_chunked(
+    y_out = _apply_stft_eq_deess_chunked(
         y=y,
         sr=sr,
         gain_lin=gain_lin,
@@ -366,3 +413,6 @@ def apply_studio_match_eq_chunked(
         chunk_sec=chunk_sec,
         overlap_sec=overlap_sec,
     )
+    if return_info:
+        return y_out, eq_summary
+    return y_out

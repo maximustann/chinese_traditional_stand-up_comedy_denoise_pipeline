@@ -62,6 +62,11 @@ def parse_args():
         default="_clean_bright",
         help="输出视频文件名后缀 (默认: _clean_bright)",
     )
+    g_out.add_argument(
+        "--no-report",
+        action="store_true",
+        help="关闭输出处理摘要 JSON 报告 (<stem><suffix>.report.json)",
+    )
 
     g_sep = parser.add_argument_group("前级分离与去混响 (Stage 2~4)")
     g_sep.add_argument(
@@ -73,6 +78,17 @@ def parse_args():
         "--no-dereverb",
         action="store_true",
         help="关闭 Mel-Band RoFormer De-Reverb (Mono) 去大厅混响",
+    )
+    g_sep.add_argument(
+        "--no-suppress-nearfield",
+        action="store_true",
+        help="关闭台下观众近场漏网笑声抑制（默认开启，通过观众轨+CAM++声纹精准压低贴麦笑声）",
+    )
+    g_sep.add_argument(
+        "--nearfield-att-db",
+        type=float,
+        default=-42.0,
+        help="近场漏网观众笑声最大压制衰减 dB (默认: -42.0，可设 -20.0 保留轻微笑声氛围)",
     )
     g_sep.add_argument(
         "--roformer-overlap",
@@ -91,18 +107,18 @@ def parse_args():
     g_enh.add_argument(
         "--no-bwe",
         action="store_true",
-        help="关闭 AP-BWE 零错字高频带宽扩展（默认开启 8k->48k）",
+        help="关闭 AP-BWE 高频带宽扩展",
     )
     g_enh.add_argument(
         "--bwe-mode",
-        choices=["8k", "12k"],
-        default="8k",
-        help="AP-BWE 截止模式：8k (保留 0~4kHz 原声、重建 >4kHz，默认适合老剧场录音) 或 12k (保留 0~6kHz)",
+        choices=["auto", "8k", "12k"],
+        default="auto",
+        help="AP-BWE 模式：auto (默认，按频谱滚降自动选 8k/12k 或高清原声跳过)、8k (重建 >4kHz) 或 12k (重建 >6kHz)",
     )
     g_enh.add_argument(
         "--no-match-eq",
         action="store_true",
-        help="关闭基于参考录音棚的零错字 Studio Match-EQ 频谱对齐（回退为固定 6 段 EQ）",
+        help="关闭基于参考录音棚的 Studio Match-EQ 频谱对齐（回退为固定 6 段 EQ）",
     )
     g_enh.add_argument(
         "--match-eq-ref",
@@ -113,8 +129,8 @@ def parse_args():
     g_enh.add_argument(
         "--match-eq-strength",
         type=float,
-        default=0.80,
-        help="Studio Match-EQ 对齐强度 0.0~1.0 (默认: 0.80)",
+        default=0.75,
+        help="Studio Match-EQ 宽缓对齐强度 0.0~1.0 (默认: 0.75，限幅 -5.5~+6.5 dB)",
     )
     g_enh.add_argument(
         "--no-de-ess",

@@ -83,7 +83,7 @@ def trim_long_silence(
         eff_crowd_thresh = (
             float(crowd_thresh_db)
             if crowd_thresh_db is not None
-            else max(cr_p50 + 25.0, cr_p95 - 15.0, -35.0)
+            else max(cr_p50 + 22.0, cr_p95 - 10.0, -46.0)
         )
         print(
             f"    艺术留白保护已开启: 观众轨中位={cr_p50:.1f} dB / P95={cr_p95:.1f} dB -> "
@@ -184,6 +184,7 @@ def run_two_pass_loudnorm(in_wav: str, out_wav: str, target_lufs: float = -16.0)
     )
 
     m = re.search(r"\{\s*\"input_i\".*?\}", res.stderr, flags=re.S)
+    stats = None
     if m:
         stats = json.loads(m.group(0))
         pass2_af = (
@@ -205,3 +206,9 @@ def run_two_pass_loudnorm(in_wav: str, out_wav: str, target_lufs: float = -16.0)
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    return {
+        "target_lufs": target_lufs,
+        "measured_input_lufs": float(stats["input_i"]) if stats else None,
+        "measured_input_tp_dbtp": float(stats["input_tp"]) if stats else None,
+        "measured_input_lra_lu": float(stats["input_lra"]) if stats else None,
+    }

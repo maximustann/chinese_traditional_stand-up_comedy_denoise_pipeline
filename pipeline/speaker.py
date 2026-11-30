@@ -506,3 +506,215 @@ def detect_and_cut_laughter(
     pieces.append(tail)
 
     return np.concatenate(pieces).astype(np.float32), cuts
+
+
+def suppress_nearfield_audience(
+    y_clean,
+    y_crowd,
+    sr: int = 48000,
+    ratio_lo_db: float = -26.0,
+    ratio_hi_db: float = -17.0,
+    max_attenuation_db: float = -42.0,
+    batch_size: int | None = None,
+):
+    """
+    针对“台下观众席录音（近场观众笑声 + 远场舞台主讲人）”场景的近场漏网笑声抑制器：
+    - 仅在 RoFormer Crowd 观众轨检测到全场哄笑/掌声活跃、且 120ms 瞬时观众/人声比
+      (y_crowd / y_clean) 显著抬升的窗口触发；
+    - 结合同场自动聚类注册的中文 CAM++ 声纹校验：确认为主讲人叠声则放行保护，
+      确认为非主讲人近场漏网笑声/咳嗽则平滑压低至 max_attenuation_db；
+    - 纯独白段及演播室高清录音自动 100% 跳过，零采样率损失、零错字、不伤人物变声表演。
+    返回 (y_suppressed_48k, stats_dict)。
+    """
+    import librosa
+    import numpy as np
+    import torch
+
+    if (
+        y_crowd is None
+        or len(y_crowd) < len(y_clean)
+        or max_attenuation_db >= -1.0
+    ):
+        return y_clean, {"applied": False, "reason": "disabled_or_no_crowd", "suppressed_pct": 0.0, "regions": 0}
+
+    hop_sec = 0.04  # 40ms 精细帧网格，保证主讲人字头字尾边界锐利
+    n_frames = int(len(y_clean) / (sr * hop_sec))
+    if n_frames < 10:
+        return y_clean, {"applied": False, "reason": "too_short", "suppressed_pct": 0.0, "regions": 0}
+
+    centers = (np.arange(n_frames, dtype=np.float64) + 0.5) * hop_sec
+
+    # 1. 120ms 锐利短窗 RMS 包络（不做宽幅前后膨胀，避免伤及相邻词尾/词头）
+    half_n = int(round(0.06 * sr))
+    sq_cl = np.empty(len(y_clean) + 1, dtype=np.float64)
+    sq_cl[0] = 0.0
+    np.cumsum(y_clean.astype(np.float64) ** 2, out=sq_cl[1:])
+
+    sq_cr = np.empty(len(y_clean) + 1, dtype=np.float64)
+    sq_cr[0] = 0.0
+    np.cumsum(y_crowd[:len(y_clean)].astype(np.float64) ** 2, out=sq_cr[1:])
+
+    idx = np.clip(np.round(centers * sr).astype(np.int64), 0, len(y_clean))
+    i0 = np.maximum(0, idx - half_n)
+    i1 = np.minimum(len(y_clean), idx + half_n)
+    cl_rms = np.sqrt(np.maximum((sq_cl[i1] - sq_cl[i0]) / np.maximum(i1 - i0, 1), 0.0))
+    cr_rms = np.sqrt(np.maximum((sq_cr[i1] - sq_cr[i0]) / np.maximum(i1 - i0, 1), 0.0))
+
+    cl_db = 20.0 * np.log10(cl_rms + 1e-12)
+    cr_db = 20.0 * np.log10(cr_rms + 1e-12)
+    ratio_db = cr_db - cl_db
+
+    cr_p50 = float(np.percentile(cr_db, 50))
+    cr_p95 = float(np.percentile(cr_db, 95))
+    if (cr_p95 - cr_p50) < 12.0 or cr_p95 < -48.0:
+        print(
+            f"    未检测到显著现场观众爆发 (中位={cr_p50:.1f} dB / P95={cr_p95:.1f} dB)，自动跳过近场笑声抑制。",
+            flush=True,
+        )
+        return y_clean, {
+            "applied": False,
+            "reason": "no_crowd_bursts",
+            "crowd_p50_db": round(cr_p50, 2),
+            "crowd_p95_db": round(cr_p95, 2),
+            "suppressed_pct": 0.0,
+            "regions": 0,
+        }
+
+    cr_abs_floor = max(cr_p50 + 10.0, -56.0)
+    ratio_s = np.convolve(ratio_db, np.ones(3) / 3.0, mode="same")
+    cr_s = np.convolve(cr_db, np.ones(3) / 3.0, mode="same")
+
+    # 2. 同场独白自动注册主讲人中文 CAM++ 声纹
+    sess, use_cuda = _open_campp_session()
+    in_name = sess.get_inputs()[0].name
+    if batch_size is None:
+        batch_size = 256 if use_cuda else 64
+
+    sr16 = 16000
+    y16 = librosa.resample(y_clean.astype(np.float32, copy=False), orig_sr=sr, target_sr=sr16)
+    fb_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    full_fb = compute_fbank_16k(y16, device=fb_dev)
+
+    enroll = auto_enroll_campp_embedding(
+        y16, full_fb, sess, in_name, crowd_48k=y_crowd[:len(y_clean)], batch_size=batch_size
+    )
+    if enroll is None:
+        del sess, full_fb, y16
+        clear_cuda_cache()
+        return y_clean, {"applied": False, "reason": "enroll_failed", "suppressed_pct": 0.0, "regions": 0}
+
+    # 3. 仅在观众候选帧 + 独白标定采样帧上运行 CAM++（只占全片 ~10% 算力）
+    win_n = int(round(0.45 * sr16))
+    win_f = 1 + (win_n - 400) // 160
+
+    cand_mask = (ratio_s > (ratio_lo_db - 4.0)) & (cr_s > (cr_abs_floor - 4.0))
+    active_cl = cl_db[cl_db > -60.0]
+    cl_speech_floor = float(np.percentile(active_cl, 45)) if len(active_cl) else -40.0
+    solo_mask = (ratio_s < -32.0) & (cl_db > cl_speech_floor)
+    cl_speech_p50 = float(np.percentile(cl_db[solo_mask], 50)) if np.any(solo_mask) else -22.0
+    solo_idxs = np.where(solo_mask)[0]
+    if len(solo_idxs) > 160:
+        solo_idxs = solo_idxs[np.linspace(0, len(solo_idxs) - 1, 160, dtype=int)]
+    eval_idxs = np.unique(np.concatenate([np.where(cand_mask)[0], solo_idxs]))
+
+    sims = np.full(n_frames, 1.0, dtype=np.float32)
+    valid_eval, f_starts = [], []
+    for k in eval_idxs:
+        s0_16 = int(round(centers[k] * sr16)) - win_n // 2
+        fs = int(round(s0_16 / 160.0))
+        if 0 <= fs and fs + win_f <= len(full_fb):
+            valid_eval.append(k)
+            f_starts.append(fs)
+
+    for b in range(0, len(valid_eval), batch_size):
+        b_ks = valid_eval[b:b + batch_size]
+        b_fs = f_starts[b:b + batch_size]
+        arr = np.stack([full_fb[fs:fs + win_f] for fs in b_fs], axis=0)
+        arr = arr - arr.mean(axis=1, keepdims=True)
+        e = sess.run(None, {in_name: arr})[0]
+        e = e / (np.linalg.norm(e, axis=1, keepdims=True) + 1e-8)
+        bs = e @ enroll
+        for k, v in zip(b_ks, bs):
+            sims[k] = float(v)
+
+    del sess, full_fb, y16
+    clear_cuda_cache()
+
+    solo_sims = sims[solo_idxs] if len(solo_idxs) else np.array([0.48], dtype=np.float32)
+    solo_p50 = float(np.percentile(solo_sims, 50))
+    sim_hi = max(solo_p50 + 0.02, 0.48)
+    sim_lo = max(sim_hi - 0.07, 0.40)
+
+    # 4. 计算平滑抑制概率（仅在候选窗口内平滑声纹，防止非候选区 1.0 污染边界）
+    p_crowd = np.clip((ratio_s - ratio_lo_db) / max(ratio_hi_db - ratio_lo_db, 1.0), 0.0, 1.0)
+    p_abs = np.clip((cr_s - (cr_abs_floor - 3.0)) / 6.0, 0.0, 1.0)
+    p_crowd = p_crowd * p_abs
+
+    sims_s = sims.copy()
+    cand_idx = np.where(cand_mask)[0]
+    for k in cand_idx:
+        nbrs = [sims[m] for m in (k - 1, k, k + 1) if 0 <= m < n_frames and cand_mask[m]]
+        if nbrs:
+            sims_s[k] = float(np.mean(nbrs))
+
+    p_non_spk = np.clip((sim_hi - sims_s) / max(sim_hi - sim_lo, 0.02), 0.0, 1.0)
+    p_sup = p_crowd * p_non_spk
+    p_sup = p_sup * p_sup * (3.0 - 2.0 * p_sup)
+
+    # 5. 安全形态学桥接：仅填补被连续强抑制段夹在中间的极短低能量喘气/轻笑毛刺（<= 0.48s）
+    sup_strong = p_sup >= 0.5
+    max_bridge_frames = max(1, int(round(0.48 / hop_sec)))
+    padded_s = np.concatenate(([False], sup_strong, [False]))
+    diff_s = np.diff(padded_s.astype(np.int8))
+    on_starts = np.where(diff_s == 1)[0]
+    on_ends = np.where(diff_s == -1)[0]
+    for g_idx in range(len(on_starts) - 1):
+        ga, gb = int(on_ends[g_idx]), int(on_starts[g_idx + 1])
+        if 0 < (gb - ga) <= max_bridge_frames:
+            # 仅当间隙内观众仍在活跃且并非主讲人响亮台词时才桥接
+            if (
+                float(np.mean(cr_s[ga:gb])) >= (cr_abs_floor - 4.0)
+                and float(np.max(cl_db[ga:gb])) < (cl_speech_p50 - 4.0)
+            ):
+                p_sup[ga:gb] = np.maximum(p_sup[ga:gb], 0.95)
+
+    att_db = max_attenuation_db * p_sup
+    gain_f = (10.0 ** (att_db / 20.0)).astype(np.float32)
+
+    sup_bin = p_sup > 0.35
+    padded_b = np.concatenate(([False], sup_bin, [False]))
+    diff_b = np.diff(padded_b.astype(np.int8))
+    n_regions = 0
+    for a, b in zip(np.where(diff_b == 1)[0], np.where(diff_b == -1)[0]):
+        if (float(centers[b - 1]) - float(centers[a])) >= 0.12:
+            n_regions += 1
+
+    # 35ms 平滑插值到 48kHz（无咔哒声、字边界锐利）
+    t_48 = np.arange(len(y_clean), dtype=np.float64) / sr
+    gain_48 = np.interp(t_48, centers, gain_f).astype(np.float32)
+    win_sm = int(round(0.035 * sr))
+    if win_sm > 1 and len(gain_48) > win_sm:
+        pad_l = win_sm // 2
+        pad_r = win_sm - 1 - pad_l
+        g_pad = np.pad(gain_48, (pad_l, pad_r), mode="edge")
+        cs = np.empty(len(g_pad) + 1, dtype=np.float64)
+        cs[0] = 0.0
+        np.cumsum(g_pad, out=cs[1:])
+        gain_48 = ((cs[win_sm:] - cs[:-win_sm]) / win_sm).astype(np.float32)
+
+    sup_pct = float(np.mean(sup_bin)) * 100.0
+    print(
+        f"    近场观众笑声抑制完成: 标定独白声纹中位={solo_p50:.3f} (保护阈值 {sim_lo:.3f}~{sim_hi:.3f}) | "
+        f"压制 {n_regions} 段漏网近场笑声 ({sup_pct:.1f}%, 最大衰减 {max_attenuation_db:.0f} dB)",
+        flush=True,
+    )
+    return (y_clean * gain_48).astype(np.float32), {
+        "applied": True,
+        "crowd_p50_db": round(cr_p50, 2),
+        "crowd_p95_db": round(cr_p95, 2),
+        "solo_sim_p50": round(solo_p50, 3),
+        "sim_thresholds": [round(sim_lo, 3), round(sim_hi, 3)],
+        "max_attenuation_db": round(max_attenuation_db, 1),
+        "regions": n_regions,
+        "suppressed_pct": round(sup_pct, 2),
+    }

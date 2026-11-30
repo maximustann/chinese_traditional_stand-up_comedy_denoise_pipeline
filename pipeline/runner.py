@@ -1,10 +1,14 @@
-"""10 步主流程编排器：串联分离、去混响、降噪、高频扩展、音色对齐、可选重建与封装。"""
+"""10 步主流程编排器：串联分离、去混响、降噪、自适应高频扩展、音色对齐、可选重建、报告与封装。"""
+import json
 import os
 import shutil
+import time
+from dataclasses import asdict
 from pathlib import Path
 
 from .config import DEFAULT_OUTPUT_DIR, PipelineConfig
 from .enhancement import (
+    analyze_bandwidth_48k,
     apply_eq_and_deess_chunked,
     apply_studio_match_eq_chunked,
     run_ap_bwe_48k,
@@ -21,7 +25,7 @@ from .separation import (
     run_roformer_decrowd,
     run_roformer_dereverb,
 )
-from .speaker import detect_and_cut_laughter
+from .speaker import detect_and_cut_laughter, suppress_nearfield_audience
 from .voice_conversion import resolve_vc_dit_checkpoint, run_seedvc_campp_reconstruct
 
 
@@ -73,6 +77,24 @@ def process_video_audio_pipeline(
     final_wav = f"{base_name}_final_processed.wav"
     temp_files = [extracted_wav, pre_norm_wav, final_wav]
 
+    t_start = time.time()
+    report = {
+        "input_path": str(Path(mp4_in).resolve()),
+        "output_path": None,
+        "input_duration_sec": None,
+        "output_duration_sec": None,
+        "bandwidth_analysis": None,
+        "nearfield_suppress": None,
+        "bwe_applied": None,
+        "match_eq": None,
+        "vc_ratio": 0.0,
+        "laughter_cuts": 0,
+        "silence_trim": None,
+        "loudnorm": None,
+        "elapsed_sec": None,
+        "config": {k: (str(v) if isinstance(v, Path) else v) for k, v in asdict(cfg).items()},
+    }
+
     try:
         # 1. 提取 48kHz 单声道 WAV
         print("==> [1/10] 正在从视频中抽取 48kHz 单声道音频...", flush=True)
@@ -83,10 +105,12 @@ def process_video_audio_pipeline(
             print(f"==> [2~6/10] {mode_label}（跳过降噪/去混响/EQ）...", flush=True)
             y_bright, sr = sf.read(extracted_wav)
             y_bright = y_bright.astype(np.float32)
+            report["input_duration_sec"] = round(len(y_bright) / sr, 2)
             y_crowd = None
         else:
             y_cur, sr = sf.read(extracted_wav)
             y_cur = y_cur.astype(np.float32)
+            report["input_duration_sec"] = round(len(y_cur) / sr, 2)
             y_crowd = None
 
             # 2. Mel-Band RoFormer Crowd 去观众笑声/掌声
@@ -118,6 +142,19 @@ def process_video_audio_pipeline(
             )
             del y_cur
 
+            # 4.5 近场观众漏网笑声抑制（观众轨比例 + 中文 CAM++ 声纹保护）
+            if cfg.enable_suppress_nearfield and y_crowd is not None:
+                print("==> [4.5/10] 正在检测并抑制台下近场漏网笑声（观众轨 + CAM++ 声纹保护）...", flush=True)
+                y_den, nf_info = suppress_nearfield_audience(
+                    y_den,
+                    y_crowd,
+                    sr=sr,
+                    max_attenuation_db=cfg.nearfield_att_db,
+                )
+                report["nearfield_suppress"] = nf_info
+            else:
+                report["nearfield_suppress"] = {"applied": False, "reason": "disabled_or_no_crowd"}
+
             # 5. [默认关闭] 中文 CAM++ 声纹剪除持续笑声/掌声段
             if cfg.enable_cut_laughter:
                 print("==> [5/10] 正在运行中文 CAM++ 声纹检测并平滑剪除持续笑声/掌声段...", flush=True)
@@ -146,19 +183,36 @@ def process_video_audio_pipeline(
                     f"音频时长 {orig_dur:.1f}s -> {len(y_den) / sr:.1f}s）",
                     flush=True,
                 )
+                report["laughter_cuts"] = len(cuts)
                 y_crowd = None  # 时间轴已改变，不再对齐
             else:
                 print("==> [5/10] 保留完整原声时间轴（未开启笑声剪除）...", flush=True)
 
-            # 6. AP-BWE 零错字高频带宽扩展 + Studio Match-EQ 频谱对齐 + 动态去齿音
+            # 6. 条件化 AP-BWE 高频带宽扩展 + Studio Match-EQ 频谱对齐 + 动态去齿音
+            bw_info = analyze_bandwidth_48k(y_den, sr=sr)
+            report["bandwidth_analysis"] = bw_info
             if cfg.enable_bwe:
-                print(f"==> [6/10] 正在运行 AP-BWE ({cfg.bwe_mode}->48k) 零错字高频带宽扩展...", flush=True)
-                y_den = run_ap_bwe_48k(y_den, sr=sr, mode=cfg.bwe_mode)
+                eff_bwe = bw_info["recommended_bwe"] if cfg.bwe_mode == "auto" else cfg.bwe_mode
+                if cfg.bwe_mode == "auto":
+                    print(
+                        f"==> [6/10] 有效带宽检测: 4~6kHz={bw_info['band_4_6k_db']:+.1f}dB, "
+                        f"6~9kHz={bw_info['band_6_9k_db']:+.1f}dB -> 自动决策: {eff_bwe}",
+                        flush=True,
+                    )
+                if eff_bwe in ("8k", "12k"):
+                    print(f"==> [6/10] 正在运行 AP-BWE ({eff_bwe}->48k) 高频带宽扩展...", flush=True)
+                    y_den = run_ap_bwe_48k(y_den, sr=sr, mode=eff_bwe)
+                    report["bwe_applied"] = eff_bwe
+                else:
+                    print("==> [6/10] 源音频高频完整，自动跳过 AP-BWE（100% 保留原始高频）...", flush=True)
+                    report["bwe_applied"] = "skipped_fullband"
+            else:
+                report["bwe_applied"] = "disabled"
 
             resolved_meq_ref = resolve_studio_ref_path(cfg.match_eq_ref or cfg.vc_ref) if cfg.enable_match_eq else None
             if cfg.enable_match_eq and resolved_meq_ref is not None and cfg.eq_gains is None:
-                print("==> [6/10] 正在应用零错字 Studio Match-EQ 频谱对齐与动态齿音控制...", flush=True)
-                y_bright = apply_studio_match_eq_chunked(
+                print("==> [6/10] 正在应用 Studio Match-EQ 宽缓频谱对齐与动态齿音控制...", flush=True)
+                y_bright, eq_info = apply_studio_match_eq_chunked(
                     y_den,
                     sr=sr,
                     ref_path=resolved_meq_ref,
@@ -166,7 +220,9 @@ def process_video_audio_pipeline(
                     enable_de_ess=cfg.enable_de_ess,
                     de_ess_threshold_percentile=cfg.de_ess_threshold_percentile,
                     de_ess_compress_ratio=cfg.de_ess_compress_ratio,
+                    return_info=True,
                 )
+                report["match_eq"] = eq_info
             else:
                 print("==> [6/10] 正在应用近讲感频域 EQ 美化与动态齿音控制...", flush=True)
                 y_bright = apply_eq_and_deess_chunked(
@@ -177,6 +233,7 @@ def process_video_audio_pipeline(
                     de_ess_threshold_percentile=cfg.de_ess_threshold_percentile,
                     de_ess_compress_ratio=cfg.de_ess_compress_ratio,
                 )
+                report["match_eq"] = {"mode": "fixed_6band"}
             del y_den
 
             peak_b = float(np.max(np.abs(y_bright))) + 1e-8
@@ -210,9 +267,10 @@ def process_video_audio_pipeline(
                     inference_cfg_rate=cfg.vc_cfg_rate,
                     soft_laugh_db=cfg.vc_soft_laugh_db,
                 )
+                report["vc_ratio"] = round(vc_ratio, 4)
                 print(
                     f"    音色重建完成: {vc_ratio * 100:.1f}% 已应用 Seed-VC / "
-                    f"{(1.0 - vc_ratio) * 100:.1f}% 保留零错字原降噪轨",
+                    f"{(1.0 - vc_ratio) * 100:.1f}% 保留原降噪轨",
                     flush=True,
                 )
             else:
@@ -239,6 +297,12 @@ def process_video_audio_pipeline(
                 keep_silence_sec=cfg.silence_keep_sec,
             )
             new_dur = len(y_bright) / sr
+            report["silence_trim"] = {
+                "cuts": len(sil_cuts),
+                "preserved_artistic_pauses": preserved_art,
+                "threshold_db": round(eff_thresh, 2),
+                "saved_sec": round(orig_dur - new_dur, 2),
+            }
             print(
                 f"    已裁切 {len(sil_cuts)} 段长空白，完整保留 {preserved_art} 段主讲人艺术留白 "
                 f"(阈值 {eff_thresh:.1f} dB，共节省 {orig_dur - new_dur:.1f}s，时长 {orig_dur:.1f}s -> {new_dur:.1f}s)",
@@ -248,6 +312,7 @@ def process_video_audio_pipeline(
             print("==> [8/10] 已跳过静音裁切...", flush=True)
 
         del y_crowd
+        report["output_duration_sec"] = round(len(y_bright) / sr, 2)
 
         # 9. 两遍线性响度标准化
         if cfg.trim_silence_only:
@@ -258,12 +323,20 @@ def process_video_audio_pipeline(
             sf.write(pre_norm_wav, y_bright.astype(np.float32), sr)
             del y_bright
             print(f"==> [9/10] 正在进行播客级动态压缩与两遍线性响度标准化 ({cfg.target_lufs} LUFS)...", flush=True)
-            run_two_pass_loudnorm(pre_norm_wav, final_wav, target_lufs=cfg.target_lufs)
+            report["loudnorm"] = run_two_pass_loudnorm(pre_norm_wav, final_wav, target_lufs=cfg.target_lufs)
 
         # 10. 音视频重新封装
         mp4_final = f"{base_name}{cfg.output_suffix}.mp4"
         print(f"==> [10/10] 正在封装视频轨道至: {mp4_final}...", flush=True)
         remux_mp4(mp4_in, final_wav, mp4_final)
+
+        report["output_path"] = str(Path(mp4_final).resolve())
+        report["elapsed_sec"] = round(time.time() - t_start, 2)
+        if cfg.enable_report:
+            report_path = f"{base_name}{cfg.output_suffix}.report.json"
+            with open(report_path, "w", encoding="utf-8") as f:
+                json.dump(report, f, ensure_ascii=False, indent=2)
+            print(f"    处理摘要报告已保存: {report_path}", flush=True)
 
         print("🎉 完整处理流程成功结束！", flush=True)
         return mp4_final
