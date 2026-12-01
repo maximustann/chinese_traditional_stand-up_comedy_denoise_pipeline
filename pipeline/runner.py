@@ -20,6 +20,7 @@ from .io_utils import (
     resolve_studio_ref_path,
 )
 from .postprocess import run_two_pass_loudnorm, trim_long_silence
+from .rvc_restore import resolve_rvc_model_paths, run_rvc_48k_restore
 from .separation import (
     run_mossformer_denoise,
     run_roformer_decrowd,
@@ -240,10 +241,42 @@ def process_video_audio_pipeline(
             if peak_b > 0.95:
                 y_bright = y_bright * (0.95 / peak_b)
 
-        # 7. [默认关闭] Seed-VC 44.1kHz 局部/全片音色重建
+        # 7. RVC 48kHz 专属声学音色重建（本地存在 checkpoints/rvc/*.pth 时自动启用；或按需启用 Seed-VC）
         parsed_vc_ranges = parse_time_ranges(cfg.vc_ranges) if isinstance(cfg.vc_ranges, str) else cfg.vc_ranges
         run_vc = (cfg.enable_vc or cfg.vc_only or bool(parsed_vc_ranges)) and not cfg.trim_silence_only
-        if run_vc:
+        resolved_rvc_pth, resolved_rvc_idx = (
+            resolve_rvc_model_paths(cfg.rvc_model, cfg.rvc_index)
+            if (cfg.enable_rvc and not cfg.trim_silence_only and not run_vc)
+            else (None, None)
+        )
+        if resolved_rvc_pth is not None:
+            print(
+                f"==> [7/10] 正在运行 RVC 48kHz 专属录音室音色重建 "
+                f"({os.path.basename(resolved_rvc_pth)}, index_rate={cfg.rvc_index_rate:.2f}, protect={cfg.rvc_protect:.2f})...",
+                flush=True,
+            )
+            y_bright, rvc_info = run_rvc_48k_restore(
+                y_bright,
+                sr=sr,
+                model_path=resolved_rvc_pth,
+                index_path=resolved_rvc_idx,
+                embedder_model=cfg.rvc_embedder,
+                index_rate=cfg.rvc_index_rate,
+                protect=cfg.rvc_protect,
+                volume_envelope=cfg.rvc_volume_envelope,
+                pause_gate_thresh_db=cfg.rvc_pause_gate_db,
+            )
+            report["rvc"] = rvc_info
+            peak_r = float(np.max(np.abs(y_bright))) + 1e-8
+            if peak_r > 0.95:
+                y_bright = y_bright * (0.95 / peak_r)
+            print(
+                f"    RVC 48k 重建完成: embedder={rvc_info['embedder']} | "
+                f"有效人声门控={rvc_info['active_speech_ratio'] * 100:.1f}% | "
+                f"共 {rvc_info['chunks']} 段",
+                flush=True,
+            )
+        elif run_vc:
             resolved_ref = resolve_studio_ref_path(cfg.vc_ref)
             resolved_ckpt = resolve_vc_dit_checkpoint(cfg.vc_checkpoint, use_pretrained=cfg.vc_use_pretrained)
             if resolved_ref is not None:
@@ -276,7 +309,11 @@ def process_video_audio_pipeline(
             else:
                 print("==> [7/10] 未找到参考音色文件（请通过 --vc-ref 指定），跳过 Seed-VC 重建...", flush=True)
         else:
-            print("==> [7/10] 零错字保真模式（未开启 Seed-VC 生成式重建，可用 --enable-vc 或 --vc-ranges 按需开启）...", flush=True)
+            if not cfg.enable_rvc:
+                print("==> [7/10] 已关闭 RVC (--no-rvc)，保持纯 AP-BWE + Match-EQ 零错字原轨...", flush=True)
+            else:
+                print("==> [7/10] 未检测到本地 RVC 专属权重 (checkpoints/rvc/*.pth)，保持 AP-BWE + Match-EQ 原轨...", flush=True)
+            report["rvc"] = {"applied": False}
 
         # 8. 智能裁切空白（默认保护主讲人艺术留白）
         run_trim = cfg.trim_silence_only or (cfg.enable_trim_silence and not cfg.vc_only)

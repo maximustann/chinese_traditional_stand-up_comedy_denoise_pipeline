@@ -38,6 +38,7 @@ checkpoints/
 *.bin
 *.safetensors
 *.npz
+*.index
 
 # OS / editor artifacts
 .DS_Store

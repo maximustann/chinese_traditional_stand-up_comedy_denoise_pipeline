@@ -45,7 +45,17 @@ class PipelineConfig:
     de_ess_threshold_percentile: float = 75.0
     de_ess_compress_ratio: float = 0.6
 
-    # 可选 Seed-VC 局部/全片重建 (Stage 7, 默认关闭)
+    # RVC 48kHz 专属声学音色重建 (Stage 7, 本地存在专属 .pth 时自动启用，--no-rvc 可关闭)
+    enable_rvc: bool = True
+    rvc_model: str | None = None
+    rvc_index: str | None = None
+    rvc_embedder: str | None = None
+    rvc_index_rate: float = 0.30
+    rvc_protect: float = 0.50
+    rvc_volume_envelope: float = 0.0
+    rvc_pause_gate_db: float = -28.0
+
+    # 可选 Seed-VC 局部/全片重建 (Stage 7 备选, 默认关闭)
     enable_vc: bool = False
     vc_only: bool = False
     vc_ranges: str | list[tuple[float, float]] | None = None
@@ -102,6 +112,14 @@ class PipelineConfig:
             enable_de_ess=not args.no_de_ess,
             de_ess_threshold_percentile=args.de_ess_percentile,
             de_ess_compress_ratio=args.de_ess_ratio,
+            enable_rvc=not args.no_rvc,
+            rvc_model=args.rvc_model,
+            rvc_index=args.rvc_index,
+            rvc_embedder=args.rvc_embedder,
+            rvc_index_rate=args.rvc_index_rate,
+            rvc_protect=args.rvc_protect,
+            rvc_volume_envelope=args.rvc_volume_envelope,
+            rvc_pause_gate_db=args.rvc_pause_gate_db,
             enable_vc=args.enable_vc and not args.no_vc,
             vc_only=args.vc_only,
             vc_ranges=args.vc_ranges,

@@ -150,7 +150,57 @@ def parse_args():
         help="齿音压缩强度，越小压缩越强 (默认: 0.6)",
     )
 
-    g_vc = parser.add_argument_group("[可选] Seed-VC 44.1kHz 局部/全片音色重建 (Stage 7, 默认关闭)")
+    g_rvc = parser.add_argument_group("RVC 48kHz 专属声学音色重建 (Stage 7, 存在专属权重时自动启用)")
+    g_rvc.add_argument(
+        "--no-rvc",
+        action="store_true",
+        help="关闭 RVC 48kHz 专属音色重建，回退为纯 AP-BWE + Studio Match-EQ",
+    )
+    g_rvc.add_argument(
+        "--rvc-model",
+        type=str,
+        default=None,
+        help="专属 RVC 模型 .pth 路径（默认自动使用 checkpoints/rvc/gdg_48k_zh.pth）",
+    )
+    g_rvc.add_argument(
+        "--rvc-index",
+        type=str,
+        default=None,
+        help="FAISS 检索索引 .index 路径（默认自动匹配与 .pth 同名的 .index）",
+    )
+    g_rvc.add_argument(
+        "--rvc-embedder",
+        type=str,
+        default=None,
+        choices=["chinese-hubert-base", "contentvec", "spin", "spin-v2"],
+        help="覆盖模型内置音素特征提取器（默认自动读取 .pth 元数据，如 chinese-hubert-base）",
+    )
+    g_rvc.add_argument(
+        "--rvc-index-rate",
+        type=float,
+        default=0.30,
+        help="FAISS 特征检索融合比例 0.0~1.0 (默认: 0.30，越高越贴近录音室音色，过高可能略软化辅音)",
+    )
+    g_rvc.add_argument(
+        "--rvc-protect",
+        type=float,
+        default=0.50,
+        help="清辅音/气口保护系数 0.0~0.5 (默认: 0.50，最大限度保护中文声母与吐字)",
+    )
+    g_rvc.add_argument(
+        "--rvc-volume-envelope",
+        type=float,
+        default=0.0,
+        help="音量包络混合比例 0.0~1.0 (默认: 0.0，100%% 保留原讲者轻重音与停顿动态)",
+    )
+    g_rvc.add_argument(
+        "--rvc-pause-gate-db",
+        type=float,
+        default=-28.0,
+        help="RVC 停顿门控相对整轨 RMS 阈值 dB (默认: -28.0，响度无关，保护轻声细语同时消除气口残余哼声)",
+    )
+
+    g_vc = parser.add_argument_group("[可选] Seed-VC 44.1kHz 局部/全片音色重建 (Stage 7 备选, 默认关闭)")
     g_vc.add_argument(
         "--enable-vc",
         action="store_true",

@@ -27,6 +27,7 @@ from .speaker import (
     detect_and_cut_laughter,
     suppress_nearfield_audience,
 )
+from .rvc_restore import resolve_rvc_model_paths, run_rvc_48k_restore
 from .voice_conversion import resolve_vc_dit_checkpoint, run_seedvc_campp_reconstruct
 
 __all__ = [
@@ -50,6 +51,8 @@ __all__ = [
     "compute_campp_routing_weights",
     "detect_and_cut_laughter",
     "suppress_nearfield_audience",
+    "resolve_rvc_model_paths",
+    "run_rvc_48k_restore",
     "resolve_vc_dit_checkpoint",
     "run_seedvc_campp_reconstruct",
     "trim_long_silence",
