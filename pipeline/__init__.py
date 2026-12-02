@@ -13,7 +13,11 @@ from .io_utils import (
     parse_time_ranges,
     resolve_studio_ref_path,
 )
-from .postprocess import run_two_pass_loudnorm, trim_long_silence
+from .postprocess import (
+    apply_studio_warmth_mastering,
+    run_two_pass_loudnorm,
+    trim_long_silence,
+)
 from .runner import process_video_audio_pipeline
 from .separation import (
     run_mossformer_denoise,
@@ -56,6 +60,7 @@ __all__ = [
     "resolve_vc_dit_checkpoint",
     "run_seedvc_campp_reconstruct",
     "trim_long_silence",
+    "apply_studio_warmth_mastering",
     "run_two_pass_loudnorm",
     "process_video_audio_pipeline",
 ]

@@ -351,6 +351,22 @@ def parse_args():
         help="裁切长空白后保留的自然呼吸停顿总时长（秒）(默认: 0.8)",
     )
     g_post.add_argument(
+        "--no-studio-warmth",
+        action="store_true",
+        help="关闭 Stage 8.5 广播级饱满暖声与立体声木质微棚母带（输出纯干单声道）",
+    )
+    g_post.add_argument(
+        "--warmth-booth-wet-db",
+        type=float,
+        default=-19.5,
+        help="木质录音棚微空间反射湿声电平 dB (默认: -19.5，越小越干，设 -99 关闭空间反射)",
+    )
+    g_post.add_argument(
+        "--warmth-mono",
+        action="store_true",
+        help="饱满暖声母带强制输出单声道（默认输出居中人声 + 极轻立体声微棚反射）",
+    )
+    g_post.add_argument(
         "--target-lufs",
         type=float,
         default=-16.0,

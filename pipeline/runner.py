@@ -19,7 +19,11 @@ from .io_utils import (
     remux_mp4,
     resolve_studio_ref_path,
 )
-from .postprocess import run_two_pass_loudnorm, trim_long_silence
+from .postprocess import (
+    apply_studio_warmth_mastering,
+    run_two_pass_loudnorm,
+    trim_long_silence,
+)
 from .rvc_restore import resolve_rvc_model_paths, run_rvc_48k_restore
 from .separation import (
     run_mossformer_denoise,
@@ -351,16 +355,41 @@ def process_video_audio_pipeline(
         del y_crowd
         report["output_duration_sec"] = round(len(y_bright) / sr, 2)
 
-        # 9. 两遍线性响度标准化
+        # 8.5 & 9. 广播级饱满暖声与立体声微棚母带 + 两遍线性响度标准化
         if cfg.trim_silence_only:
-            print("==> [9/10] 仅静音裁切模式，跳过响度重处理...", flush=True)
+            print("==> [9/10] 仅静音裁切模式，跳过母带暖声与响度重处理...", flush=True)
             sf.write(final_wav, y_bright.astype(np.float32), sr, subtype="PCM_16")
             del y_bright
         else:
+            out_channels = 1
+            if cfg.enable_studio_warmth:
+                mode_tag = "单声道" if cfg.warmth_mono else "立体声微棚"
+                print(
+                    f"==> [8.5/10] 正在应用广播级饱满暖声与{mode_tag}母带 "
+                    f"(booth_wet={cfg.warmth_booth_wet_db:.1f} dB)...",
+                    flush=True,
+                )
+                y_bright, warmth_info = apply_studio_warmth_mastering(
+                    y_bright,
+                    sr=sr,
+                    stereo=not cfg.warmth_mono,
+                    booth_wet_db=cfg.warmth_booth_wet_db,
+                )
+                report["studio_warmth"] = warmth_info
+                out_channels = warmth_info["channels"]
+            else:
+                report["studio_warmth"] = {"applied": False}
+
             sf.write(pre_norm_wav, y_bright.astype(np.float32), sr)
             del y_bright
-            print(f"==> [9/10] 正在进行播客级动态压缩与两遍线性响度标准化 ({cfg.target_lufs} LUFS)...", flush=True)
-            report["loudnorm"] = run_two_pass_loudnorm(pre_norm_wav, final_wav, target_lufs=cfg.target_lufs)
+            print(
+                f"==> [9/10] 正在进行播客级动态压缩与两遍线性响度标准化 "
+                f"({cfg.target_lufs} LUFS, {out_channels}ch)...",
+                flush=True,
+            )
+            report["loudnorm"] = run_two_pass_loudnorm(
+                pre_norm_wav, final_wav, target_lufs=cfg.target_lufs, channels=out_channels
+            )
 
         # 10. 音视频重新封装
         mp4_final = f"{base_name}{cfg.output_suffix}.mp4"

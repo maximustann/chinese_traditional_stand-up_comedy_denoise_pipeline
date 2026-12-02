@@ -81,6 +81,9 @@ class PipelineConfig:
     silence_ref_margin_db: float = 3.0
     silence_min_sec: float = 2.0
     silence_keep_sec: float = 0.8
+    enable_studio_warmth: bool = True
+    warmth_booth_wet_db: float = -19.5
+    warmth_mono: bool = False
     target_lufs: float = -16.0
 
     @classmethod
@@ -143,5 +146,8 @@ class PipelineConfig:
             silence_ref_margin_db=args.silence_ref_margin_db,
             silence_min_sec=args.silence_min_sec,
             silence_keep_sec=args.silence_keep_sec,
+            enable_studio_warmth=not args.no_studio_warmth,
+            warmth_booth_wet_db=args.warmth_booth_wet_db,
+            warmth_mono=args.warmth_mono,
             target_lufs=args.target_lufs,
         )

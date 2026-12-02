@@ -28,7 +28,8 @@
 - **专属 48 kHz RVC 录音室音色重建（Stage 7，存在专属权重时自动启用）**：采用 `chinese-hubert-base`（万小时中文普通话音素特征）+ `RMVPE` 基频跟踪 + `NSF-HiFiGAN` 48 kHz 声码器 + `FAISS` 特征检索（`index_rate=0.30, protect=0.50, volume_envelope=0.0`），100% 保留原始语速、停顿、声调与评书节奏，彻底消除远场剧场 PA 喇叭盒感并重建贴麦录音室质感（实测 `CAM++` 声纹相似度达 `0.88`，零 50 Hz 电流声，约 40 倍实时）。内置响度无关的平滑停顿门控（相对整轨 RMS `-28 dB`），100% 保护低声细语同时消除气口残余笑声哼气；无本地 `checkpoints/rvc/*.pth` 或传入 `--no-rvc` 时自动回退纯 AP-BWE 零错字原轨。
 - **结构化 JSON 处理报告**：每次运行自动生成 `output/<原文件名><后缀>.report.json`（可用 `--no-report` 关闭），记录有效带宽检测、BWE 决策、Match-EQ 频段增益、RVC 门控与段数、静音裁切与留白保护数、输入/输出响度与耗时，方便不同参数横向复盘。
 - **艺术留白保护智能静音裁切（Stage 8）**：检测前按全片有效人声 RMS 归一化至 `-20 dB` 免疫单点爆音；结合 `De-Crowd` 分离出的观众轨能量侧链，**仅裁切片头/片尾空白以及观众大笑/掌声被消掉后的死寂空档**，主讲人故意停顿、卖关子和短促轻声包袱（`min_speech_sec = 0.05s`）100% 完整保留。
-- **两遍线性响度标准化（Stage 9）**：播客级温和动态压缩 + `ffmpeg loudnorm (linear=true)`，精确校准至 `-16 LUFS`，全程增益平稳，绝不把安静底噪或停顿自动拉响。
+- **广播级饱满暖声与立体声微棚母带（Stage 8.5，默认开启）**：在静音裁切之后、两遍响度标准化之前，自动补齐胸腔厚度与人声临场度（`145Hz +2.8 dB / 320Hz +1.8 dB / 2.8kHz +2.4 dB / 7.5kHz +2.2 dB`）、温和偶次谐波暖声饱和、`< 1.8 kHz` 并行胸腔增厚压缩，以及居中人声 + 去相关立体声木质录音棚微反射（`RT60=0.26s, -19.5 dB`）与 `-41 dB` 相对棚底微空气感，彻底消除深度降噪/RVC 后的“干瘪真空感”（可用 `--no-studio-warmth`、`--warmth-booth-wet-db`、`--warmth-mono` 灵活微调）。
+- **两遍线性响度标准化（Stage 9）**：播客级温和动态压缩 + `ffmpeg loudnorm (linear=true)`，支持立体声/单声道直通并精确校准至 `-16 LUFS`，全程增益平稳，绝不把安静底噪或停顿自动拉响。
 - **按需可选模块（默认关闭）**：内置 `Seed-VC 44.1kHz F0` 局部/全片生成式音色重建（支持 `--vc-ranges` 精准修补个别受损小段，配合观众轨感知 `CAM++` 滞回二值路由与局部短时 RMS 对齐）以及 `CAM++` 持续笑声自动剪除（`--cut-laughter`）。
 
 ---
@@ -67,7 +68,8 @@ flowchart TD
     S7R --> S8
     S7A --> S8
 
-    S8["8. 智能静音裁切 (trim_long_silence)\n仅裁切片头尾及掌声消掉后的死寂\n100% 保护主讲人艺术留白"] --> S9["9. 播客动态压限 + 两遍线性 loudnorm\n(linear=true, 目标 -16 LUFS)"]
+    S8["8. 智能静音裁切 (trim_long_silence)\n仅裁切片头尾及掌声消掉后的死寂\n100% 保护主讲人艺术留白"] --> S85["8.5 广播级饱满暖声与立体声微棚母带\n胸腔 EQ + 暖声饱和 + 并行增厚 + 木质微反射"]
+    S85 --> S9["9. 播客动态压限 + 两遍线性 loudnorm\n(linear=true, 立体声直通, 目标 -16 LUFS)"]
     S9 --> S10["10. ffmpeg 无损复制视频流 + 256k AAC 封装"]
     S10 --> OUT["输出成品 MP4\n(默认 output/原文件名_clean_bright.mp4)"]
 ```
@@ -236,6 +238,8 @@ denoise/
 | | `--trim-silence-only` | `False` | 仅裁切长静音（跳过降噪、EQ 与响度重处理） |
 | | `--trim-all-silence` | `False` | 关闭艺术留白保护，裁切所有超阈值静音 |
 | | `--silence-min-sec` / `--silence-keep-sec` | `2.0` / `0.8` | 触发裁切的最短空白时长与保留呼吸停顿总时长 |
+| | `--no-studio-warmth` | `False` | 关闭 Stage 8.5 饱满暖声与立体声微棚母带（输出纯干单声道） |
+| | `--warmth-booth-wet-db` / `--warmth-mono` | `-19.5` / `False` | 木质录音棚微反射湿声电平（dB）或强制单声道输出 |
 | | `--silence-thresh-db` / `--silence-crowd-thresh-db` | 自动 | 手动覆盖静音死寂阈值 / 观众轨触发阈值 |
 | | `--silence-ref-start` / `--silence-ref-end` / `--silence-ref-margin-db` | `None` / `None` / `3.0` | 指定参考空白段自动标定底噪阈值 |
 | | `--target-lufs` | `-16.0` | 最终目标集成响度（LUFS） |
@@ -276,7 +280,8 @@ A local, GPU-accelerated 48 kHz audio/video denoising, de-reverberation, adaptiv
 - **Dedicated 48 kHz RVC Studio Voice Restoration (Stage 7, Auto-Enabled When Checkpoint Present)**: Uses `chinese-hubert-base` Mandarin phonetic embeddings + `RMVPE` pitch tracking + 48 kHz `NSF-HiFiGAN` + `FAISS` retrieval (`index_rate=0.30, protect=0.50, volume_envelope=0.0`) to eliminate far-field theater PA horn coloration and reconstruct close-mic studio presence while preserving 100% of original rhythm, pacing, and Mandarin articulation (~40x real-time on RTX 4090, zero 50 Hz buzz, `0.88` CAM++ similarity). Includes a loudness-invariant speech-activity pause gate (`-28 dB` relative to track RMS) that protects quiet whispers while keeping pauses dead clean. Gracefully falls back to pure `AP-BWE + Studio Match-EQ` when no local `.pth` exists or `--no-rvc` is passed.
 - **Structured JSON Processing Reports**: Writes `output/<stem><suffix>.report.json` on every run (disable via `--no-report`) capturing bandwidth measurements, BWE decision, Match-EQ gains, RVC gate stats, silence trims, preserved artistic pauses, input/target loudness, and runtime.
 - **Artistic-Pause-Preserving Silence Trimming (Stage 8)**: Normalizes detection gain to `-20 dB` active-speech RMS (immune to single loud spikes) and uses the separated `y_crowd` stem as a sidechain so **only leading/trailing dead air and long gaps left by removed applause/laughter are trimmed**, preserving deliberate dramatic pauses and short quiet punchlines (`min_speech_sec = 0.05s`).
-- **Two-Pass Linear Loudness Normalization (Stage 9)**: Gentle podcast compression paired with two-pass `ffmpeg loudnorm (linear=true)` targeting `-16 LUFS` without pumping background noise during quiet pauses.
+- **Broadcast Studio Warmth & Stereo Micro-Booth Mastering (Stage 8.5, On by Default)**: Applied cleanly after silence trimming and before loudness normalization—combines chest/presence EQ (`145 Hz +2.8 dB`, `320 Hz +1.8 dB`, `2.8 kHz +2.4 dB`, `7.5 kHz +2.2 dB`), subtle 2nd-order warm harmonic saturation, parallel `< 1.8 kHz` vocal body thickening, centered voice + decorrelated stereo wooden vocal-booth reflections (`RT60=0.26s`, `-19.5 dB`), and loudness-invariant warm studio air floor to eliminate bone-dry gated artifacts (configurable via `--no-studio-warmth`, `--warmth-booth-wet-db`, `--warmth-mono`).
+- **Two-Pass Linear Loudness Normalization (Stage 9)**: Gentle podcast compression paired with two-pass `ffmpeg loudnorm (linear=true)` preserving stereo/mono channels and targeting `-16 LUFS` without pumping background noise during quiet pauses.
 - **Optional Modules (Off by Default)**: Selective or full-track `Seed-VC 44.1 kHz F0` voice conversion (`--enable-vc` / `--vc-ranges`) with crowd-aware `CAM++` binary hysteresis routing and local RMS envelope matching, plus optional `CAM++` sustained-laughter cutting (`--cut-laughter`).
 
 ---
@@ -315,7 +320,8 @@ flowchart TD
     S7R --> S8
     S7A --> S8
 
-    S8["8. Smart Silence Trimming (trim_long_silence)\nTrim Edge & Crowd-Caused Dead Air Only\nPreserve Deliberate Artistic Pauses"] --> S9["9. Podcast Compressor + Two-Pass Linear Loudnorm\n(linear=true, Target -16 LUFS)"]
+    S8["8. Smart Silence Trimming (trim_long_silence)\nTrim Edge & Crowd-Caused Dead Air Only\nPreserve Deliberate Artistic Pauses"] --> S85["8.5 Studio Warmth & Stereo Micro-Booth Mastering\nChest EQ + Warm Sat + Parallel Body + Stereo Booth"]
+    S85 --> S9["9. Podcast Compressor + Two-Pass Linear Loudnorm\n(linear=true, Stereo Pass-Through, Target -16 LUFS)"]
     S9 --> S10["10. ffmpeg Copy Video Stream + 256k AAC Remux"]
     S10 --> OUT["Output MP4\n(Default: output/stem_clean_bright.mp4)"]
 ```
